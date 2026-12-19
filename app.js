@@ -2,9 +2,10 @@
 //
 // Liest das Token aus dem Fragment (#<token>, erreicht den Webserver nie) und lädt die Reise von der
 // Edge Function share-web. Die Seite braucht kein Konto und speichert nichts im Browser.
-// Fortschritt und geschätzte Position rechnet sie zwischen zwei Abrufen selbst weiter, mit derselben
-// Logik wie der Server (supabase/functions/_shared/share_position.ts). Den GPS-Standort liefert nur der
-// Server, und nur ab Reiseantritt.
+// Fortschritt und geschätzte Position rechnet sie zwischen zwei Abrufen selbst weiter: Phasen wie der
+// Server (supabase/functions/_shared/share_position.ts), Position entlang der Gleise wie die App
+// (ios/Takt/Models/TripRoute.swift). Den GPS-Standort liefert nur der Server, und nur ab Reiseantritt.
+// Streckenverlauf und Profilbild fragt die Seite nur bei Bedarf an (`shapes`, `avatar`).
 //
 // #demo (auch #demo=before, #demo=transfer, #demo=arrived) zeigt eine Beispielreise ohne Netz.
 
@@ -39,6 +40,14 @@
     dead: false,
     version: 0,
     lastKey: null,
+    shapes: null, // Streckenverlauf je Abschnitt ([[lat, lon]] oder null)
+    shapesFor: null, // Abschnitte, zu denen `shapes` passt
+    avatarVersion: null,
+    avatarUrl: null,
+    segCache: null,
+    live: null, // Linien des aktuellen Abschnitts (gefahren/voraus), jede Sekunde nachgeführt
+    revealed: false,
+    markerKey: null,
   };
   const now = () => Date.now() + S.offset;
 
@@ -96,6 +105,7 @@
     warn: ["M12 4l9 16H3z", "M12 10v4", "M12 17v.01"],
     radio: ["M12 12v.01", "M8.5 8.5a5 5 0 0 0 0 7", "M15.5 8.5a5 5 0 0 1 0 7", "M5.6 5.6a9 9 0 0 0 0 12.8", "M18.4 5.6a9 9 0 0 1 0 12.8"],
     clock: ["M12 7v5l3 2", "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z"],
+    nav: ["M3 11l18-8-8 18-2-8z"],
   };
 
   // -------------------------------------------------------------------------
@@ -215,29 +225,187 @@
     return pts;
   }
 
-  const lerp = (a, b, f) => [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f];
+  // ---------- Zuggattung und Farbe wie in der App (TrainKind) ----------
 
-  function estimateOnLeg(leg, t) {
-    const pts = routePoints(leg).filter((p) => p.pos);
-    if (!pts.length) return null;
-    if (t <= pts[0].dep) return pts[0].pos;
-    for (let i = 1; i < pts.length; i++) {
-      const prev = pts[i - 1], next = pts[i];
-      if (t < next.arr) {
-        const span = next.arr - prev.dep;
-        return lerp(prev.pos, next.pos, span > 0 ? Math.min(1, Math.max(0, (t - prev.dep) / span)) : 1);
-      }
-      if (t <= next.dep) return next.pos;
-    }
-    return pts[pts.length - 1].pos;
+  const KIND_CODES = {
+    high: ["ICE", "ECE", "TGV", "THA", "ES", "EST", "RJX", "FR"],
+    ic: ["IC", "EC", "ICD", "IR", "D", "RJ", "WB"],
+    night: ["NJ", "EN", "ICN"],
+    flix: ["FLX"],
+    re: ["RE", "IRE", "MEX", "ME", "REX", "NRE"],
+    rb: ["RB", "R", "NRB", "ARV", "BRB", "ERB", "NWB", "VIA", "AG", "ALX", "HLB", "MRB", "ODEG", "EB", "BOB", "VBG", "WFB", "NX", "TLX", "RT"],
+    s: ["S", "RS", "SBAHN"],
+    urban: ["U", "STB", "STR", "TRAM", "T", "BUS", "SB", "NE", "SEV", "AST", "FÄHRE"],
+  };
+  const KIND_BY_CODE = {};
+  for (const [kind, codes] of Object.entries(KIND_CODES)) for (const c of codes) KIND_BY_CODE[c] = kind;
+  /** Kennzeichen (bg/fg) und Linienfarbe: ICE weiß, IC grau, RE rot, RB gelb, S grün … */
+  const KIND_STYLE = {
+    high: { bg: "#eef1f6", fg: "#0a0c10" },
+    ic: { bg: "#9aa2b3", fg: "#0a0c10" },
+    night: { bg: "#5157c9", fg: "#ffffff" },
+    flix: { bg: "#73d700", fg: "#0a1a00" },
+    re: { bg: "#ec0016", fg: "#ffffff" },
+    rb: { bg: "#ffd800", fg: "#0a0c10" },
+    s: { bg: "#408335", fg: "#ffffff" },
+    urban: { bg: "#2a3142", fg: "#b4bbca", line: "#8a93a6" },
+    other: { bg: "#2a3142", fg: "#b4bbca", line: "#8a93a6" },
+  };
+  function trainKind(leg) {
+    const kind = KIND_BY_CODE[String((leg && leg.category) || "").trim().toUpperCase()] || "other";
+    return kind === "other" && leg && leg.long_distance ? "ic" : kind;
+  }
+  const kindStyle = (leg) => KIND_STYLE[trainKind(leg)];
+  const lineColor = (leg) => { const k = kindStyle(leg); return k.line || k.bg; };
+
+  // ---------- Geometrie: Strecke entlang der Gleise (wie TripRoute in der App) ----------
+
+  const lerp = (a, b, f) => [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f];
+  const scaleX = (lat) => 111_320 * Math.cos((lat * Math.PI) / 180);
+  const meters = (a, b) => Math.hypot((b[1] - a[1]) * scaleX((a[0] + b[0]) / 2), (b[0] - a[0]) * 110_540);
+  /** Lot von c auf a–b in einer lokalen Ebene: Anteil (0…1) und Abstand in Metern. */
+  function project(c, a, b) {
+    const mx = scaleX(a[0]), my = 110_540;
+    const bx = (b[1] - a[1]) * mx, by = (b[0] - a[0]) * my;
+    const cx = (c[1] - a[1]) * mx, cy = (c[0] - a[0]) * my;
+    const len = bx * bx + by * by;
+    const f = len > 0 ? Math.min(1, Math.max(0, (cx * bx + cy * by) / len)) : 0;
+    return [f, Math.hypot(cx - f * bx, cy - f * by)];
   }
 
-  /** `tripProgress` des Servers. Vor der Abfahrt und nach der Ankunft gibt es keine Position. */
+  /** Google-Polyline (Genauigkeit 1e-5), wie `encodePolyline` im Server. Kaputte Eingaben ergeben []. */
+  function decodePolyline(str) {
+    if (typeof str !== "string" || str.length > 200_000) return [];
+    const out = [];
+    let i = 0, lat = 0, lon = 0;
+    const next = () => {
+      let result = 0, shift = 0, b;
+      do {
+        if (i >= str.length) return null;
+        b = str.charCodeAt(i++) - 63;
+        if (b < 0 || b > 63) return null;
+        result |= (b & 0x1f) << shift;
+        shift += 5;
+      } while (b >= 0x20 && shift < 35);
+      return result & 1 ? ~(result >> 1) : result >> 1;
+    };
+    while (i < str.length) {
+      const dLat = next(), dLon = next();
+      if (dLat == null || dLon == null) return [];
+      lat += dLat; lon += dLon;
+      out.push([lat / 1e5, lon / 1e5]);
+    }
+    return out.every((p) => Math.abs(p[0]) <= 90 && Math.abs(p[1]) <= 180) ? out : [];
+  }
+
+  /** Letzter Index mit cum[i] <= d (binäre Suche), höchstens points.length − 2. */
+  function segmentIndex(seg, d) {
+    let lo = 0, hi = seg.cum.length - 1;
+    while (lo < hi - 1) {
+      const mid = (lo + hi) >> 1;
+      if (seg.cum[mid] <= d) lo = mid; else hi = mid;
+    }
+    return Math.max(0, Math.min(lo, seg.points.length - 2));
+  }
+  function pointAt(seg, d) {
+    const pts = seg.points;
+    if (!pts.length) return null;
+    if (pts.length < 2 || d <= 0) return pts[0];
+    if (d >= seg.length) return pts[pts.length - 1];
+    const i = segmentIndex(seg, d);
+    const span = seg.cum[i + 1] - seg.cum[i];
+    return lerp(pts[i], pts[i + 1], span > 0 ? (d - seg.cum[i]) / span : 0);
+  }
+  /** Gefahrener Teil bis d und der Rest, beide mit dem Punkt dazwischen. */
+  function splitAt(seg, d) {
+    const pts = seg.points;
+    if (pts.length < 2 || d <= 0) return [[], pts];
+    if (d >= seg.length) return [pts, []];
+    const i = segmentIndex(seg, d), mid = pointAt(seg, d);
+    return [pts.slice(0, i + 1).concat([mid]), [mid].concat(pts.slice(i + 1))];
+  }
+  /** Nächster Punkt auf der Strecke ab Stützpunkt `from`: Meter ab Beginn und Abstand. */
+  function snap(seg, c, from = 0) {
+    const pts = seg.points;
+    if (!pts.length) return null;
+    if (pts.length < 2) return { distance: 0, offset: meters(pts[0], c) };
+    let best = null;
+    for (let i = Math.max(0, Math.min(from, pts.length - 2)); i < pts.length - 1; i++) {
+      const [f, offset] = project(c, pts[i], pts[i + 1]);
+      if (!best || offset < best.offset) best = { distance: seg.cum[i] + f * (seg.cum[i + 1] - seg.cum[i]), offset };
+    }
+    return best;
+  }
+
+  /** Abschnitt mit Verlauf (Gleise, sonst Luftlinien zwischen den Halten) und Halten in Metern ab Beginn. */
+  function buildSegment(leg, shape) {
+    const route = routePoints(leg);
+    const rails = Array.isArray(shape) && shape.length >= 2;
+    const raw = rails ? shape : route.map((r) => r.pos).filter(Boolean);
+    const points = raw.filter((p, i) => i === 0 || p[0] !== raw[i - 1][0] || p[1] !== raw[i - 1][1]);
+    const cum = [];
+    let sum = 0;
+    points.forEach((p, i) => { if (i) sum += meters(points[i - 1], p); cum.push(sum); });
+    const seg = { leg, kind: trainKind(leg), color: lineColor(leg), cancelled: leg.cancelled === true, rails, points, cum, length: sum, stops: [] };
+    // Halte der Reihe nach auf die Strecke legen (nie rückwärts), Ein- und Ausstieg an die Enden.
+    const known = [];
+    let vertex = 0, last = 0;
+    route.forEach((r, i) => {
+      if (i === 0) known.push(0);
+      else if (i === route.length - 1) known.push(seg.length);
+      else if (r.pos && points.length) {
+        const d = Math.max(last, snap(seg, r.pos, vertex).distance);
+        while (vertex < cum.length - 1 && cum[vertex + 1] <= d) vertex++;
+        known.push(d);
+        last = d;
+      } else known.push(null);
+    });
+    // Halte ohne Koordinaten: nach Zeit zwischen die Nachbarn mit bekannter Lage.
+    seg.stops = route.map((r, i) => {
+      let distance = known[i];
+      if (distance == null) {
+        let b = i - 1; while (b > 0 && known[b] == null) b--;
+        let a = i + 1; while (a < known.length - 1 && known[a] == null) a++;
+        const d0 = known[b] ?? 0, d1 = known[a] ?? seg.length;
+        const t0 = route[b].dep, t1 = route[a].arr;
+        distance = t1 > t0 ? d0 + (d1 - d0) * Math.min(1, Math.max(0, (r.arr - t0) / (t1 - t0))) : d0;
+      }
+      return { ...r, distance };
+    });
+    return seg;
+  }
+
+  /** Abschnitte der Reise, neu nur bei neuen Daten oder neuem Streckenverlauf. */
+  function segmentsFor(trip) {
+    const c = S.segCache;
+    if (c && c.trip === trip && c.shapes === S.shapes) return c.segments;
+    const segments = (trip.legs || []).map((leg, i) => buildSegment(leg, S.shapes && S.shapes[i]));
+    S.segCache = { trip, shapes: S.shapes, segments };
+    return segments;
+  }
+
+  /** Meter auf dem Abschnitt zur Zeit t: zwischen zwei Halten nach Zeitanteil, am Halt während des Aufenthalts. */
+  function distanceAt(seg, t) {
+    const stops = seg.stops;
+    if (!stops.length || t <= stops[0].dep) return 0;
+    for (let i = 1; i < stops.length; i++) {
+      const prev = stops[i - 1], next = stops[i];
+      if (t < next.arr) {
+        const span = next.arr - prev.dep;
+        const f = span > 0 ? Math.min(1, Math.max(0, (t - prev.dep) / span)) : 1;
+        return prev.distance + f * (next.distance - prev.distance);
+      }
+      if (t <= next.dep) return next.distance;
+    }
+    return seg.length;
+  }
+
+  /** `tripProgress` des Servers, die Position aber entlang der Gleise. Vor der Abfahrt und nach der Ankunft keine. */
   function progress(trip, t) {
     const legs = (trip.legs || []).filter(Boolean);
     const start = legs.length ? expDep(legs[0]) : NaN;
     const end = legs.length ? expArr(legs[legs.length - 1]) : NaN;
-    const base = { start, end, leg: null, next: null, fraction: null, estimate: null };
+    const base = { start, end, leg: null, next: null, fraction: null, estimate: null, distance: null };
     if (!Number.isFinite(start) || !Number.isFinite(end) || trip.status === "completed" || t >= end) {
       return { ...base, phase: trip.status === "cancelled" ? "cancelled" : "arrived" };
     }
@@ -246,35 +414,55 @@
     if (cancelled >= 0) return { ...base, phase: "cancelled", leg: cancelled };
     if (t < start) return { ...base, phase: "before" };
     const fraction = Math.min(1, Math.max(0, (t - start) / Math.max(1, end - start)));
+    const segments = segmentsFor(trip);
     for (let i = 0; i < legs.length; i++) {
-      const leg = legs[i], dep = expDep(leg), arr = expArr(leg);
+      const leg = legs[i], dep = expDep(leg), arr = expArr(leg), seg = segments[i];
       if (!(t < arr)) continue;
       if (t >= dep) {
-        const next = routePoints(leg).slice(1).find((p) => p.arr > t) || null;
-        return { ...base, phase: "riding", leg: i, fraction, next: next && { name: next.name, at: next.arr }, estimate: estimateOnLeg(leg, t) };
+        const distance = distanceAt(seg, t);
+        const next = seg.stops.slice(1).find((p) => p.arr > t) || null;
+        return {
+          ...base, phase: "riding", leg: i, fraction, distance,
+          next: next && { name: next.name, at: next.arr }, estimate: pointAt(seg, distance) || coords(leg.from),
+        };
       }
       return {
         ...base, phase: "transfer", leg: i, fraction,
-        next: { name: stationName(leg.from), at: dep }, estimate: coords(leg.from) || coords(legs[i - 1] && legs[i - 1].to),
+        next: { name: stationName(leg.from), at: dep },
+        estimate: coords(leg.from) || seg.points[0] || coords(legs[i - 1] && legs[i - 1].to),
       };
     }
     return { ...base, phase: "arrived" };
   }
 
-  /** Position jetzt: GPS vom Server (frisch, nur unterwegs), sonst die eigene Schätzung. */
+  /** Höchstens so weit neben den Gleisen wird ein GPS-Standort auf die Strecke gelegt (wie in der App). */
+  const SNAP_LIMIT_M = 600;
+
+  /** Position jetzt: GPS vom Server (frisch, nur unterwegs, nahe der Strecke auf die Gleise gelegt), sonst die Schätzung. */
   function currentPosition(p) {
     if (p.phase === "before" || p.phase === "arrived") return null;
     const pos = S.data.position;
-    if (pos && pos.source === "gps" && now() - ms(pos.recorded_at) <= GPS_MAX_AGE_MS) {
-      return { source: "gps", latlng: [pos.lat, pos.lon], accuracy: pos.accuracy_m, at: ms(pos.recorded_at) };
+    if (pos && pos.source === "gps" && num(pos.lat) != null && num(pos.lon) != null && now() - ms(pos.recorded_at) <= GPS_MAX_AGE_MS) {
+      const raw = [pos.lat, pos.lon];
+      const gps = { source: "gps", latlng: raw, raw, accuracy: num(pos.accuracy_m), at: ms(pos.recorded_at), leg: p.leg, distance: p.distance };
+      const seg = p.phase === "riding" && segmentsFor(S.data.trip)[p.leg];
+      const snapped = seg && seg.points.length > 1 ? snap(seg, raw) : null;
+      if (snapped && snapped.offset <= SNAP_LIMIT_M) {
+        gps.latlng = pointAt(seg, snapped.distance);
+        gps.distance = snapped.distance;
+      }
+      return gps;
     }
-    if (p.estimate && p.phase !== "cancelled") return { source: "estimate", latlng: p.estimate };
+    if (p.estimate && p.phase !== "cancelled") return { source: "estimate", latlng: p.estimate, leg: p.leg, distance: p.distance };
     return null;
   }
 
   // -------------------------------------------------------------------------
   // Laden
   // -------------------------------------------------------------------------
+
+  /** Kennung der Abschnitte: Ändert sie sich (neue Verbindung), lädt die Seite den Verlauf neu. */
+  const legsKey = (trip) => (trip.legs || []).map((l) => `${l.from && l.from.id}|${l.to && l.to.id}|${l.train}`).join(";");
 
   function inLiveWindow(trip) {
     const dep = ms(trip.departure_at), arr = ms(trip.arrival_at) + Math.max(0, trip.predicted_delay_min || 0) * 60_000;
@@ -287,12 +475,15 @@
       return;
     }
     const refresh = !S.data || inLiveWindow(S.data.trip);
+    // Verlauf einmal (und wieder, wenn sich die Züge ändern), Profilbild nur bei neuer Version.
+    const shapes = !S.data || S.shapesFor !== legsKey(S.data.trip);
+    const avatar = !S.data || (S.data.owner_avatar != null && S.data.owner_avatar !== S.avatarVersion);
     let res;
     try {
       res = await fetch(API, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ token: S.token, refresh }),
+        body: JSON.stringify({ token: S.token, refresh, ...(shapes ? { shapes: true } : {}), ...(avatar ? { avatar: true } : {}) }),
         cache: "no-store",
         referrerPolicy: "no-referrer",
       });
@@ -314,6 +505,19 @@
     S.failures = 0;
     S.offset = ms(body.server_time) - Date.now() || 0;
     S.data = body;
+    if (Array.isArray(body.shapes)) {
+      S.shapes = body.trip.legs.map((_, i) => decodePolyline(body.shapes[i]));
+      S.shapesFor = legsKey(body.trip);
+    }
+    if (body.owner_avatar == null) {
+      S.avatarVersion = null;
+      S.avatarUrl = null;
+    } else if (body.avatar !== undefined) {
+      const img = body.avatar && body.avatar.image;
+      const ok = typeof img === "string" && img.length < 300_000 && /^[A-Za-z0-9+/]+=*$/.test(img);
+      S.avatarUrl = ok ? `data:image/jpeg;base64,${img}` : null;
+      S.avatarVersion = body.owner_avatar;
+    }
     S.version++;
     document.getElementById("banner").hidden = true;
     document.getElementById("state").hidden = true;
@@ -371,7 +575,13 @@
     if (force || key !== S.lastKey) {
       S.lastKey = key;
       const owner = ownerLabel();
-      document.getElementById("shared-by").textContent = owner ? `Geteilt von ${owner}` : "Geteilte Reise";
+      const by = document.getElementById("shared-by");
+      const label = owner ? `Geteilt von ${owner}` : "Geteilte Reise";
+      if (by.dataset.key !== `${label}|${S.avatarVersion}`) {
+        by.dataset.key = `${label}|${S.avatarVersion}`;
+        by.replaceChildren(owner || S.avatarUrl ? avatarNode("top", 22) : null,
+          owner ? h("span", null, h("span", { class: "by-prefix", text: "Geteilt von " }), owner) : h("span", { text: label }));
+      }
       document.title = `${shortName(trip.from_station_name)} → ${shortName(trip.to_station_name)} · Takt`;
       renderDetails(trip, p);
       renderMapCard(trip, p);
@@ -582,13 +792,36 @@
 
     return h("section", { class: "card leg" },
       h("div", { class: "leg-head" },
-        h("span", { class: `train-chip ${leg.long_distance ? "long" : ""}`, text: leg.train || leg.category || "Zug" }),
+        trainChip(leg),
         h("span", { class: "leg-dir", text: `nach ${shortName(stationName(leg.to))} · ${duration(ms(leg.departure), ms(leg.arrival))}` }),
         h("span", { class: "spacer" }),
         leg.cancelled ? h("span", { class: "badge bad", text: "fällt aus" }) : null,
         leg.overcrowding_reported ? h("span", { class: "badge warn", text: "Überbesetzung gemeldet" }) : null,
         riding ? h("span", { class: "badge ok", text: "hier unterwegs" }) : null),
       timeline);
+  }
+
+  /** Zugkennzeichen in der Farbe der Gattung, wie in der App. */
+  function trainChip(leg) {
+    const kind = trainKind(leg);
+    const style = kind === "urban" || kind === "other" ? null : `background:${KIND_STYLE[kind].bg};color:${KIND_STYLE[kind].fg}`;
+    return h("span", { class: "train-chip", style, text: leg.train || leg.category || "Zug" });
+  }
+
+  /**
+   * Profilbild der teilenden Person (sonst Initiale). Je Stelle ein eigenes, wiederverwendetes Element,
+   * damit das Bild beim Neuzeichnen nicht flackert.
+   */
+  function avatarNode(slot, size) {
+    const owner = ownerLabel();
+    const key = `${size}|${S.avatarUrl ? S.avatarVersion : ""}|${owner || ""}`;
+    S.avatarNodes ||= {};
+    const cached = S.avatarNodes[slot];
+    if (cached && cached.key === key) return cached.el;
+    const el = h("span", { class: "avatar", style: `width:${size}px;height:${size}px;font-size:${Math.round(size * 0.42)}px`, "aria-hidden": "true" },
+      S.avatarUrl ? h("img", { src: S.avatarUrl, alt: "" }) : owner ? owner.trim().charAt(0).toUpperCase() : icon(ICONS.train, Math.round(size * 0.5), "#062a1b"));
+    S.avatarNodes[slot] = { key, el };
+    return el;
   }
 
   function tlRow(o) {
@@ -705,8 +938,11 @@
     else posNote = null;
     card.replaceChildren(...[
       statusRow(trip, p),
-      h("div", { class: "big", text: big }),
-      ...line2.split("\n").map((l) => h("div", { class: "line2", text: l })),
+      h("div", { class: "card-head" },
+        avatarNode("card", 44),
+        h("div", { class: "card-head-text" },
+          h("div", { class: "big", text: big }),
+          ...line2.split("\n").map((l) => h("div", { class: "line2", text: l })))),
       p.fraction != null ? h("div", { class: "progress" }, h("div", { style: `width:${(p.fraction * 100).toFixed(1)}%` })) : null,
       posNote ? h("div", { class: "pos-note" }, posNote) : null,
       h("div", { class: "actions" },
@@ -734,42 +970,64 @@
     S.map.setView([51.1, 10.4], 6);
   }
 
-  const ACCENT = "#5bf0b0", REMAINING = "#55607a", DANGER = "#ff7a85";
+  const ACCENT = "#5bf0b0", DANGER = "#ff7a85", CASING = "#05070a", MUTED = "#7d879c";
+  const reducedMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
+  /**
+   * Strecke wie in der App: jede Fahrt in der Farbe ihrer Zuggattung, der gefahrene Teil kräftig, der Rest
+   * blasser, darunter ein dunkler Rand. Beim ersten Zeichnen fährt die Linie Abschnitt für Abschnitt ab.
+   */
   function renderRoute(trip, p) {
     initMap();
     if (!S.map) return;
     const t = now();
     S.routeLayer.clearLayers();
+    S.live = null;
     const bounds = [];
+    const segments = segmentsFor(trip);
+    const reveal = !S.revealed && !reducedMotion();
+    const total = segments.reduce((sum, seg) => sum + seg.length, 0) || 1;
+    let drawn = 0;
+    const line = (points, options, revealAt) => {
+      const pl = L.polyline(points, { interactive: false, lineCap: "round", lineJoin: "round", ...options }).addTo(S.routeLayer);
+      if (revealAt) revealPath(pl, revealAt);
+      return pl;
+    };
 
-    trip.legs.forEach((leg, i) => {
-      const pts = routePoints(leg).filter((x) => x.pos);
-      if (pts.length < 2) { pts.forEach((x) => bounds.push(x.pos)); return; }
-      pts.forEach((x) => bounds.push(x.pos));
-      if (leg.cancelled) {
-        L.polyline(pts.map((x) => x.pos), { color: DANGER, weight: 4, opacity: 0.8, dashArray: "6 8" }).addTo(S.routeLayer);
-      } else if (p.phase === "riding" && p.leg === i && p.estimate) {
-        // Gefahrener Teil bis zur geschätzten Position, Rest grau
-        const idx = pts.findIndex((x) => x.arr > t);
-        const split = idx < 0 ? pts.length : idx;
-        const done = pts.slice(0, split).map((x) => x.pos).concat([p.estimate]);
-        const rest = [p.estimate].concat(pts.slice(split).map((x) => x.pos));
-        L.polyline(rest, { color: REMAINING, weight: 4, opacity: 0.9 }).addTo(S.routeLayer);
-        L.polyline(done, { color: ACCENT, weight: 5, opacity: 0.95 }).addTo(S.routeLayer);
-      } else {
-        const passed = expArr(leg) <= t;
-        L.polyline(pts.map((x) => x.pos), { color: passed ? ACCENT : REMAINING, weight: passed ? 5 : 4, opacity: 0.9 }).addTo(S.routeLayer);
+    segments.forEach((seg, i) => {
+      seg.points.forEach((x) => bounds.push(x));
+      if (seg.points.length < 2) return;
+      // Anteil an der ganzen Strecke bestimmt, wann und wie lange dieser Abschnitt einblendet (1,4 s gesamt).
+      const timing = reveal ? { delay: (drawn / total) * 1.4, duration: Math.max(0.25, (seg.length / total) * 1.4) } : null;
+      drawn += seg.length;
+      line(seg.points, { color: CASING, weight: 9, opacity: 0.6 }, timing);
+      if (seg.cancelled) {
+        line(seg.points, { color: DANGER, weight: 4, opacity: 0.85, dashArray: "6 9" });
+        return;
       }
-      // Zwischenhalte
-      pts.slice(1, -1).forEach((x) => {
-        L.circleMarker(x.pos, {
-          radius: 3.5, weight: 2, color: x.arr <= t ? ACCENT : "#7d879c", fillColor: "#0a0c10", fillOpacity: 1,
+      const ahead = line(seg.points, { color: seg.color, weight: 4.5, opacity: 0.45 }, timing);
+      const done = line([], { color: seg.color, weight: 5.5, opacity: 1 }, timing);
+      if (p.phase === "riding" && p.leg === i) {
+        S.live = { seg, done, ahead };
+        const pos = currentPosition(p);
+        updateLive(pos && pos.distance != null ? pos.distance : p.distance || 0);
+      } else if (expArr(seg.leg) <= t || (p.leg != null && i < p.leg)) {
+        done.setLatLngs(seg.points);
+        ahead.setLatLngs([]);
+      }
+    });
+
+    // Zwischenhalte auf der Linie, Start, Umstiege und Ziel mit Namen
+    segments.forEach((seg) => {
+      seg.stops.slice(1, -1).forEach((x) => {
+        const at = seg.rails ? pointAt(seg, x.distance) : x.pos;
+        if (!at) return;
+        const passed = x.arr <= t;
+        L.circleMarker(at, {
+          radius: 3.5, weight: 2, color: passed ? seg.color : MUTED, fillColor: "#0a0c10", fillOpacity: 1, className: reveal ? "stop-reveal" : "",
         }).bindTooltip(`${x.name} · ${time(x.arr)}`, { direction: "top", className: "station-label" }).addTo(S.routeLayer);
       });
     });
-
-    // Start, Umstiege, Ziel mit Namen
     const majors = [];
     trip.legs.forEach((leg, i) => {
       if (i === 0) majors.push({ ref: leg.from, label: shortName(stationName(leg.from)) });
@@ -778,6 +1036,7 @@
     majors.forEach((m, i) => {
       const c = coords(m.ref);
       if (!c) return;
+      bounds.push(c);
       L.circleMarker(c, { radius: 6, weight: 3, color: "#eef1f6", fillColor: i === majors.length - 1 ? "#eef1f6" : "#0a0c10", fillOpacity: 1 })
         .bindTooltip(m.label, { permanent: true, direction: i === 0 ? "left" : "right", offset: [i === 0 ? -8 : 8, 0], className: "station-label" })
         .addTo(S.routeLayer);
@@ -788,6 +1047,7 @@
       fit();
       S.fitted = true;
     }
+    if (bounds.length) S.revealed = true;
     const noMap = bounds.length === 0;
     document.getElementById("recenter").hidden = noMap;
     if (noMap && !S.noMapShown && window.matchMedia("(max-width: 899px)").matches) {
@@ -796,34 +1056,78 @@
     }
   }
 
-  /** Markierung für GPS-Standort bzw. geschätzte Position; vor der Abfahrt und nach der Ankunft keine. */
+  /** Linie von vorn nach hinten einblenden (SVG-Pfad mit normierter Länge, siehe .route-reveal). */
+  function revealPath(polyline, { delay, duration }) {
+    const path = polyline.getElement && polyline.getElement();
+    if (!path) return;
+    path.setAttribute("pathLength", "1");
+    path.classList.add("route-reveal");
+    path.style.animationDelay = `${delay.toFixed(2)}s`;
+    path.style.animationDuration = `${duration.toFixed(2)}s`;
+    path.addEventListener("animationend", () => {
+      path.classList.remove("route-reveal");
+      path.removeAttribute("pathLength");
+    }, { once: true });
+  }
+
+  /** Gefahrenen Teil des aktuellen Abschnitts bis `distance` Meter ziehen. */
+  function updateLive(distance) {
+    if (!S.live) return;
+    const [done, ahead] = splitAt(S.live.seg, distance);
+    S.live.done.setLatLngs(done);
+    S.live.ahead.setLatLngs(ahead);
+    S.live.distance = distance;
+  }
+
+  /** Markierung der Person: Profilbild (sonst Initiale) mit Ring; das Abzeichen zeigt GPS oder Zug in Gattungsfarbe. */
+  function markerElement(pos, seg) {
+    const owner = ownerLabel();
+    const gps = pos.source === "gps";
+    const kind = seg ? KIND_STYLE[seg.kind] : KIND_STYLE.other;
+    const ring = gps ? ACCENT : seg ? seg.color : "#9dbeff";
+    const face = S.avatarUrl
+      ? h("img", { src: S.avatarUrl, alt: "", draggable: "false" })
+      : owner ? h("span", { class: "pos-initial", text: owner.trim().charAt(0).toUpperCase() }) : icon(ICONS.train, 18, "#062a1b");
+    return h("div", { class: `pos-marker pos-${pos.source}`, style: `--ring:${ring}` },
+      h("span", { class: "pos-pulse" }),
+      h("span", { class: "pos-avatar" }, face),
+      h("span", { class: "pos-badge", style: gps ? null : `background:${kind.bg};color:${kind.fg}` },
+        icon(gps ? ICONS.nav : ICONS.train, 11)));
+  }
+
+  /** Position auf der Karte; vor der Abfahrt und nach der Ankunft keine. */
   function renderPosition(p) {
     if (!S.map) return;
     const pos = currentPosition(p);
-    if (pos) {
-      const label = pos.source === "gps" ? (ownerLabel() || "Standort") : "Zug";
-      const html = `<div class="pos-marker pos-${pos.source}"><span class="pos-pulse"></span><span class="pos-core"></span><span class="pos-label"></span></div>`;
-      const iconEl = L.divIcon({ className: "", html, iconSize: [0, 0] });
-      if (!S.marker) {
-        S.marker = L.marker(pos.latlng, { icon: iconEl, keyboard: false, zIndexOffset: 1000 }).addTo(S.map);
-      } else {
-        if (S.marker._source !== pos.source) S.marker.setIcon(iconEl);
-        animateTo(S.marker, pos.latlng);
-      }
-      S.marker._source = pos.source;
-      const el = S.marker.getElement();
-      if (el) {
-        el.querySelector(".pos-label").textContent = label;
-        el.setAttribute("aria-label", pos.source === "gps" ? `Standort von ${label}` : "geschätzte Position des Zuges");
-      }
-      if (pos.source === "gps" && pos.accuracy) {
-        if (!S.accuracy) S.accuracy = L.circle(pos.latlng, { radius: pos.accuracy, color: ACCENT, weight: 1, opacity: 0.4, fillOpacity: 0.08 }).addTo(S.map);
-        else S.accuracy.setLatLng(pos.latlng).setRadius(pos.accuracy);
-      } else if (S.accuracy) { S.accuracy.remove(); S.accuracy = null; }
-    } else {
-      if (S.marker) { S.marker.remove(); S.marker = null; }
+    if (!pos) {
+      if (S.marker) { S.marker.remove(); S.marker = null; S.markerKey = null; }
       if (S.accuracy) { S.accuracy.remove(); S.accuracy = null; }
+      return;
     }
+    const seg = pos.leg != null ? segmentsFor(S.data.trip)[pos.leg] : null;
+    const key = `${pos.source}|${S.avatarUrl ? S.avatarVersion : ownerLabel()}|${seg ? seg.kind : ""}`;
+    if (!S.marker) {
+      const el = markerElement(pos, seg);
+      el.classList.add("pin-in");
+      el.addEventListener("animationend", (e) => { if (e.target === el) el.classList.remove("pin-in"); });
+      S.marker = L.marker(pos.latlng, { icon: L.divIcon({ className: "", html: el, iconSize: [0, 0] }), keyboard: false, zIndexOffset: 1000 }).addTo(S.map);
+      S.markerKey = key;
+    } else {
+      if (S.markerKey !== key) {
+        S.marker.setIcon(L.divIcon({ className: "", html: markerElement(pos, seg), iconSize: [0, 0] }));
+        S.markerKey = key;
+      }
+      animateTo(S.marker, pos.latlng, S.live && pos.leg != null && S.live.seg === seg ? pos.distance : null);
+    }
+    const el = S.marker.getElement();
+    if (el) {
+      el.setAttribute("role", "img");
+      el.setAttribute("aria-label", pos.source === "gps" ? `Standort von ${ownerLabel() || "der Person"}` : "geschätzte Position des Zuges");
+    }
+    if (pos.source === "gps" && pos.accuracy) {
+      if (!S.accuracy) S.accuracy = L.circle(pos.raw, { radius: pos.accuracy, color: ACCENT, weight: 1, opacity: 0.4, fillOpacity: 0.08, interactive: false }).addTo(S.map);
+      else S.accuracy.setLatLng(pos.raw).setRadius(pos.accuracy);
+    } else if (S.accuracy) { S.accuracy.remove(); S.accuracy = null; }
   }
 
   function fit() {
@@ -839,15 +1143,23 @@
     });
   }
 
-  function animateTo(marker, target) {
+  /** Markierung (und den gefahrenen Teil der Linie) weich zur neuen Position ziehen. */
+  function animateTo(marker, target, distance) {
     const from = marker.getLatLng();
-    const start = performance.now(), dur = 900;
+    const fromDistance = S.live && S.live.distance != null ? S.live.distance : distance;
     if (marker._anim) cancelAnimationFrame(marker._anim);
-    if (Math.abs(from.lat - target[0]) + Math.abs(from.lng - target[1]) < 1e-7) return;
+    const moved = Math.abs(from.lat - target[0]) + Math.abs(from.lng - target[1]) >= 1e-7;
+    if (!moved && (distance == null || distance === fromDistance)) return;
+    if (reducedMotion()) {
+      marker.setLatLng(target);
+      if (distance != null) updateLive(distance);
+      return;
+    }
+    const start = performance.now(), dur = 900;
     const step = (ts) => {
       const f = Math.min(1, (ts - start) / dur), e = f * (2 - f);
       marker.setLatLng([from.lat + (target[0] - from.lat) * e, from.lng + (target[1] - from.lng) * e]);
-      if (S.accuracy) S.accuracy.setLatLng(marker.getLatLng());
+      if (distance != null && fromDistance != null) updateLive(fromDistance + (distance - fromDistance) * e);
       if (f < 1) marker._anim = requestAnimationFrame(step);
     };
     marker._anim = requestAnimationFrame(step);
@@ -868,6 +1180,32 @@
   // -------------------------------------------------------------------------
   // Beispielreise (#demo): Köln → Frankfurt → Nürnberg, ohne Netz
   // -------------------------------------------------------------------------
+
+  /** Streckenverlauf der Beispielreise (VRR, vereinfacht): ICE Köln → Frankfurt, ICE Frankfurt → Nürnberg. */
+  const DEMO_SHAPES = [
+    "yz|uH_bni@`J{PfAw_AjNynBneAwdDhqBuxDb[k^xZ{Tx_HggD~nDqwE~Tcq@jeCadL`LwX`hAghBhh@ad@|aBcc@p_CylAzc@mGrdBcAfb@_Ln^_Uh_@sb@dt@eoAj|Aw|AvUo[xYao@ph@}mB`S_f@v\\ag@pgAqfA|d@u_Az[yaAbnAqsExl@}vClSir@z`@ws@~l@oq@lYac@hkAozBjW{q@bNeo@lh@czDru@m|B`Qot@zGoj@`MysBbXynAfTeg@pR_ZltAkyA~Tec@`Rgl@lMks@xGsbAVw~FdK}eApTw~@hpAowC|bAigBfq@qyAxo@iq@znAug@r`@eZ|e@{t@rXaw@tLaq@vG_y@lB}~EdC{y@jJefApMet@nTap@p}AovCvRiy@rKys@rFo{@~GehFrCqm@bGgk@lc@}wB~Gyu@pCsuGzFy|@rIap@tMwb@~Zum@|iByyBva@}t@rv@}iCra@gcCxM}h@rSsh@neAisB`x@}gCnUmj@l^gh@x[eYdnA_z@hr@kWjtBoNn_BoXbnAtEhc@yAl}B}e@`bBuAvw@cYztBwfBlf@mq@lpAayBl{@{bAl|@wxA`m@cr@tjCqkB`p@oRrvA}Sxg@uVd\\}WtaCoyCrpA{fCfWu~@lp@u|Dp]kvC~Akv@}Euj@aXgnA}`B}sFo]qeCsH{s@uBmk@nFovCiBch@}Ncb@cx@sm@e[krAuMeOcO\\mnAn{@}XvIgLsCuLaX_De^kv@{pC",
+    "woypH_`{s@bD`@fXpcA~E|GdHdAxc@mg@vCyUXg`@}Msj@{J_r@qMya@ciCshn@doZs}h@Dce@yCgg@_Wyu@eaBspH{@a\\bI{xAcCyUqT_|@VevAyLqk@mXyn@sJy_AvHcdDzFajAa@mVyHsc@me@}tAuXkhAqP_bA`Aku@fVk~@vI_ThWySnJeUrGq~@u@qSyRsv@mBq`AcX{jB_KoTqUwR}Wqa@}N{FaXzCkMwEcGyM{Ecb@dAm`A~Eai@aB}q@tDam@mEykBrDc^nLqUnd@}Zti@eeAdUiUbM{[vXq_@fNiE~XfFxLiIvIqWtCid@mAqZyPwx@oFwq@_Js^_wAgjCkSwu@eb@wjDIydAfHes@tMwi@pU{g@`Z{]|q@y^fgAo]hq@}HxgAqBllEq_A`l@sVjm@_f@|q@m~@f~D_oGjbDwlEruB_cCru@siAr]}q@tbBgfE~jAqdC`Lon@fY_qE|S{i@xIqkBaBup@jAaZfGyWl]sv@`b@}qCuCq\\iLmRoLwDgl@SiSwQaE}T_E_z@i_@{wAy@_Z|BeX~\\ux@fe@{_@lxBysCzU{|A~Mqk@pEm}@vJ}XvgAu_Atx@k_@dSa@bZzRtL`Bbb@qKlJ}GnImP`Hc`@j@it@hFoW|f@}`@nWsfAxcB{xB|I}RvCyVg@uUka@qnAiBcVlAqVlv@y`CrY_lAnOgYfh@sn@`Skm@vEgg@bFanD|Gqa@`[qaAh\\qxB`KgfD~Ce]zMgg@vmAohC`Mej@zBim@pAmoCdFgi@vL{_@n|@uaBzi@coBx{@ejArxBsoE~bAqmAxUex@pC}YT{bA~Qy{@qDay@f@cThVyx@pL}w@hBu_AcDox@zGooBxYocBdf@u_AzFgTzDueBzQwbAdBo|AtMidAlQo`@vk@i]`NsPpJ}^dC_aAnHk`@jk@sx@d^iUtH}P`B_\\_P{qADcc@zZ}tA|PmfAvf@g~A~JivBjcBg}Fjq@ubAlW{s@~^osCbF{rAje@_hDvJeXp^gk@f}AsqFi@yw@eGcZmEyj@",
+  ];
+
+  /** Profilbild der Beispielreise: Emoji auf Verlauf, als JPEG wie aus der App. */
+  function demoAvatar() {
+    if (S.demoAvatar !== undefined) return S.demoAvatar;
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 128;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return (S.demoAvatar = null);
+    const g = ctx.createLinearGradient(0, 0, 128, 128);
+    g.addColorStop(0, "#ffb27a");
+    g.addColorStop(1, "#ff7a85");
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 128, 128);
+    ctx.font = "84px system-ui, 'Apple Color Emoji', 'Segoe UI Emoji', sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText("\u{1F469}\u{1F3FD}\u200D\u{1F9B0}", 64, 72);
+    const url = canvas.toDataURL("image/jpeg", 0.85);
+    return (S.demoAvatar = url.startsWith("data:image/jpeg;base64,") ? url.slice(23) : null);
+  }
 
   function demoPayload(mode) {
     const shift = { before: -25, riding: 50, transfer: 72, arrived: 230 }[mode] ?? 50;
@@ -912,10 +1250,13 @@
       forecast_source: "history", forecast_history_days: 30, few_data: false,
     };
     S.offset = 0;
+    S.shapes = DEMO_SHAPES.map(decodePolyline);
+    S.shapesFor = legsKey(trip);
     const p = progress(trip, Date.now());
     const underway = p.phase === "riding" || p.phase === "transfer";
     return {
-      owner_name: "Anna", expires_at: at(198 + 24 * 60), location_shared: true, trip,
+      owner_name: "Anna", owner_avatar: "demo", avatar: demoAvatar() && { image: demoAvatar(), version: "demo" },
+      shapes: DEMO_SHAPES, expires_at: at(198 + 24 * 60), location_shared: true, trip,
       progress: null,
       position: underway && p.estimate
         ? { source: "gps", lat: p.estimate[0] + 0.004, lon: p.estimate[1] - 0.006, accuracy_m: 100, recorded_at: new Date(Date.now() - 35_000).toISOString() }

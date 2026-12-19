@@ -64,7 +64,14 @@ a { color: var(--info); }
 .brand { display: flex; align-items: center; gap: 8px; font: 700 18px/1 var(--display); letter-spacing: -0.01em; }
 .brand-mark { width: 26px; height: 26px; border-radius: 8px; background: var(--accent); display: grid; place-items: center; }
 .brand-mark svg { width: 15px; height: 15px; }
-.topbar-sub { flex: 1; min-width: 0; color: var(--info); font-weight: 600; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.topbar-sub { flex: 1; min-width: 0; display: flex; align-items: center; gap: 7px; color: var(--info); font-weight: 600; font-size: 13px; white-space: nowrap; }
+.topbar-sub > span:last-child { overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 480px) { .by-prefix { display: none; } }
+.avatar {
+  flex: none; display: inline-grid; place-items: center; border-radius: 50%; overflow: hidden;
+  background: linear-gradient(135deg, var(--accent), #2fb57d); color: var(--on-accent); font-family: var(--display); font-weight: 700; line-height: 1;
+}
+.avatar img { width: 100%; height: 100%; object-fit: cover; display: block; }
 
 .tabs { display: flex; gap: 2px; padding: 3px; background: var(--elevated); border-radius: 12px; }
 .tabs button {
@@ -103,7 +110,7 @@ a { color: var(--info); }
 
 .live-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 0 rgba(91, 240, 176, 0.6); animation: pulse 2s infinite; flex: none; }
 @keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(91, 240, 176, 0.55); } 70% { box-shadow: 0 0 0 9px rgba(91, 240, 176, 0); } 100% { box-shadow: 0 0 0 0 rgba(91, 240, 176, 0); } }
-@media (prefers-reduced-motion: reduce) { .live-dot, .pos-gps .pos-pulse { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .live-dot { animation: none; } }
 
 .badge { display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; white-space: nowrap; }
 .badge.ok { color: var(--accent); background: rgba(91, 240, 176, 0.12); }
@@ -116,7 +123,6 @@ a { color: var(--info); }
   display: inline-flex; align-items: center; padding: 3px 8px; border-radius: 8px;
   font: 700 12.5px/1.2 var(--body); background: var(--elevated); color: var(--text); white-space: nowrap;
 }
-.train-chip.long { background: rgba(255, 255, 255, 0.92); color: #0a0c10; }
 
 .tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
 .tile { background: var(--elevated); border-radius: 16px; padding: 10px 12px; min-width: 0; }
@@ -242,16 +248,36 @@ a { color: var(--info); }
 }
 .leaflet-tooltip.station-label::before { display: none; }
 
-.pos-marker { position: relative; }
-.pos-core { position: absolute; left: 50%; top: 50%; width: 18px; height: 18px; margin: -9px 0 0 -9px; border-radius: 50%; border: 3px solid #0a0c10; }
-.pos-gps .pos-core { background: var(--accent); }
-.pos-gps .pos-pulse { position: absolute; left: 50%; top: 50%; width: 18px; height: 18px; margin: -9px 0 0 -9px; border-radius: 50%; animation: pulse 2s infinite; }
-.pos-estimate .pos-core { background: var(--info); }
-.pos-label {
-  position: absolute; left: 50%; bottom: 18px; transform: translateX(-50%);
-  background: var(--accent); color: var(--on-accent); font: 700 11.5px/1 var(--body); padding: 4px 7px; border-radius: 7px; white-space: nowrap;
+/* Person auf der Karte: Profilbild mit weißem Rand, pulsierender Ring, Abzeichen GPS (grün) oder Zug (Gattungsfarbe) */
+.pos-marker { position: relative; width: 0; height: 0; }
+.pos-marker.pin-in { animation: pin-in 0.55s cubic-bezier(0.3, 1.5, 0.5, 1); }
+.pos-avatar, .pos-pulse { position: absolute; left: -22px; top: -22px; width: 44px; height: 44px; border-radius: 50%; }
+.pos-avatar {
+  display: grid; place-items: center; overflow: hidden; border: 3px solid #eef1f6;
+  background: linear-gradient(135deg, var(--accent), #2fb57d); box-shadow: 0 6px 18px rgba(0, 0, 0, 0.5);
 }
-.pos-estimate .pos-label { background: var(--info); color: #0b1a33; }
+/* Leaflet setzt Bilder in Markierungen auf width: auto (höhere Spezifität) */
+.leaflet-container .pos-avatar img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.pos-initial { font: 700 18px/1 var(--display); color: var(--on-accent); }
+.pos-pulse { border: 2px solid var(--ring, var(--accent)); animation: ring 2.4s ease-out infinite; }
+.pos-badge {
+  position: absolute; left: 8px; top: 7px; width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center;
+  background: var(--accent); color: var(--on-accent); border: 2px solid #0a0c10;
+}
+@keyframes ring { 0% { transform: scale(1); opacity: 0.85; } 100% { transform: scale(2); opacity: 0; } }
+@keyframes pin-in { from { transform: scale(0.2); opacity: 0; } to { transform: scale(1); opacity: 1; } }
+
+/* Strecke: einmal von vorn nach hinten einblenden (pathLength = 1), Halte danach */
+.route-reveal { stroke-dasharray: 1 1; stroke-dashoffset: 1; animation: route-reveal 1.4s cubic-bezier(0.25, 0.7, 0.25, 1) both; }
+@keyframes route-reveal { to { stroke-dashoffset: 0; } }
+.stop-reveal { animation: fade-in 0.4s 1.3s both; }
+@keyframes fade-in { from { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .pos-pulse, .pos-marker.pin-in, .route-reveal, .stop-reveal { animation: none; } .route-reveal { stroke-dasharray: none; } }
+
+.map-card .card-head { display: flex; align-items: center; gap: 12px; margin-top: 6px; }
+.map-card .card-head .avatar { box-shadow: 0 0 0 2px rgba(238, 241, 246, 0.9); }
+.map-card .card-head-text { min-width: 0; flex: 1; }
+.map-card .card-head .big { margin-top: 0; }
 
 /* ---------- Zustände ---------- */
 

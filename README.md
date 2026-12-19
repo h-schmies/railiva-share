@@ -8,6 +8,8 @@ Position, Verbindungsdetails mit Zügen, Anschlüssen und Verspätungsprognose. 
 - Standort: Nur wenn die reisende Person ihn für den Link freigibt, und erst ab Abfahrt des ersten Zuges
   bis zur Ankunft, auf ~100 m gerundet. Sonst zeigt die Karte ab der Abfahrt die Position des Zuges laut
   Fahrplan und Echtzeit.
+- Karte: Strecke entlang der Gleise (vom Server, `shapes:true`) in der Farbe der Zuggattung, gefahrener Teil
+  kräftig; Markierung mit dem Profilbild der teilenden Person (`avatar:true`, sonst Initiale).
 - Beispiel ohne Netz: `#demo`, `#demo=before`, `#demo=transfer`, `#demo=arrived` (schmal mit `/details`).
 - Eingebunden: Leaflet 1.9.4 (BSD-2-Clause, `vendor/leaflet/LICENSE`), Inter und Space Grotesk (SIL OFL 1.1,
   `fonts/OFL.txt`). Kartenkacheln: © OpenStreetMap-Mitwirkende.
