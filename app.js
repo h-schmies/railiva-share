@@ -407,9 +407,8 @@
     const end = legs.length ? expArr(legs[legs.length - 1]) : NaN;
     const base = { start, end, leg: null, next: null, fraction: null, estimate: null, distance: null };
     if (!Number.isFinite(start) || !Number.isFinite(end) || trip.status === "completed" || t >= end) {
-      return { ...base, phase: trip.status === "cancelled" ? "cancelled" : "arrived" };
+      return { ...base, phase: "arrived" };
     }
-    if (trip.status === "cancelled") return { ...base, phase: "cancelled" };
     const cancelled = legs.findIndex((l) => l.cancelled === true);
     if (cancelled >= 0) return { ...base, phase: "cancelled", leg: cancelled };
     if (t < start) return { ...base, phase: "before" };
@@ -927,7 +926,7 @@
         line2 = last ? `${time(expArr(last))}${arrDelay(last).min > 0 ? ` · ${arrDelay(last).min} min später als geplant` : ""}` : "";
         break;
       default:
-        big = leg ? `${leg.train} fällt aus` : "Fahrt storniert";
+        big = leg ? `${leg.train} fällt aus` : "Fahrt fällt aus";
         line2 = "Die Verbindung ist unterbrochen. Takt zeigt der reisenden Person Alternativen.";
     }
     const pos = currentPosition(p);
