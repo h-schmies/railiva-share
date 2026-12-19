@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Geteilte Reise · Takt</title>
+  <meta name="description" content="Verfolge eine geteilte Bahnreise live: Karte, Züge, Anschlüsse und Verspätungsprognose.">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="referrer" content="no-referrer">
+  <meta name="theme-color" content="#0a0c10">
+  <meta name="color-scheme" content="dark">
+  <meta property="og:title" content="Geteilte Reise · Takt">
+  <meta property="og:description" content="Fahrt live verfolgen: Karte, Züge, Anschlüsse und Verspätungsprognose.">
+  <meta property="og:type" content="website">
+  <!-- Daten nur von der Function share-web, Kartenkacheln von OpenStreetMap; alles andere liegt hier. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://tile.openstreetmap.org; font-src 'self'; connect-src https://mgwxushgsidhmwtbmzxz.supabase.co; base-uri 'none'; form-action 'none'">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand" aria-label="Takt">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 16 16" fill="none"><path d="M3 4h10M8 4v9" stroke="#062a1b" stroke-width="2.4" stroke-linecap="round"/></svg>
+        </span>
+        Takt
+      </div>
+      <div class="topbar-sub" id="shared-by"></div>
+      <nav class="tabs" role="tablist" aria-label="Ansicht">
+        <button role="tab" id="tab-map" aria-selected="true" aria-controls="view-map">Karte</button>
+        <button role="tab" id="tab-details" aria-selected="false" aria-controls="view-details">Verbindung</button>
+      </nav>
+    </header>
+
+    <main class="main" id="main" data-view="map">
+      <section class="view-map" id="view-map" role="tabpanel" aria-labelledby="tab-map">
+        <div id="map" aria-label="Karte der Reise"></div>
+        <div class="banner" id="banner" hidden></div>
+        <button class="map-fab" id="recenter" type="button" aria-label="Karte auf die Reise ausrichten" title="Ausrichten">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/><circle cx="12" cy="12" r="7"/></svg>
+        </button>
+        <div class="map-card" id="map-card" aria-live="polite"></div>
+      </section>
+      <section class="view-details" id="view-details" role="tabpanel" aria-labelledby="tab-details">
+        <div class="details-inner" id="details"></div>
+      </section>
+      <div class="state" id="state">
+        <div class="state-box"><div class="spinner" aria-hidden="true"></div><p style="margin-top:16px">Reise wird geladen …</p></div>
+      </div>
+    </main>
+  </div>
+  <script src="vendor/leaflet/leaflet.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
