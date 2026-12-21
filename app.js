@@ -1,10 +1,10 @@
-// Takt – Web-Ansicht geteilter Reisen (#45).
+// Railiva – Web-Ansicht geteilter Reisen (#45).
 //
 // Liest das Token aus dem Fragment (#<token>, erreicht den Webserver nie) und lädt die Reise von der
 // Edge Function share-web. Die Seite braucht kein Konto und speichert nichts im Browser.
 // Fortschritt und geschätzte Position rechnet sie zwischen zwei Abrufen selbst weiter: Phasen wie der
 // Server (supabase/functions/_shared/share_position.ts), Position entlang der Gleise wie die App
-// (ios/Takt/Models/TripRoute.swift). Den GPS-Standort liefert nur der Server, und nur ab Reiseantritt.
+// (ios/Railiva/Models/TripRoute.swift). Den GPS-Standort liefert nur der Server, und nur ab Reiseantritt.
 // Streckenverlauf und Profilbild fragt die Seite nur bei Bedarf an (`shapes`, `avatar`).
 //
 // #demo (auch #demo=before, #demo=transfer, #demo=arrived) zeigt eine Beispielreise ohne Netz.
@@ -150,7 +150,7 @@
   const num = (v) => (typeof v === "number" && Number.isFinite(v) ? v : null);
   const ownerLabel = () => (S.data && S.data.owner_name) || null;
   /** Link für die App, aus dem eigenen Token gebaut (nie eine URL aus der Antwort). */
-  const appUrl = () => (S.token ? `takt://share/${S.token}` : "#");
+  const appUrl = () => (S.token ? `railiva://share/${S.token}` : "#");
 
   // -------------------------------------------------------------------------
   // Verspätungen wie in der App: gemeldet (live) oder Prognose (≈)
@@ -542,7 +542,7 @@
     state.hidden = false;
     state.replaceChildren(h("div", { class: "state-box" },
       h("div", { class: "brand-mark", style: "width:48px;height:48px;border-radius:15px;margin:0 auto" },
-        icon(["M5 8h14", "M12 8v11"], 26, "#062a1b")),
+        document.querySelector(".brand .brand-mark svg").cloneNode(true)),
       h("h1", { text: title }),
       h("p", { text }),
       h("p", { class: "note", text: "Geteilte Reisen sind nur sichtbar, solange die Freigabe läuft." })));
@@ -581,7 +581,7 @@
         by.replaceChildren(owner || S.avatarUrl ? avatarNode("top", 22) : null,
           owner ? h("span", null, h("span", { class: "by-prefix", text: "Geteilt von " }), owner) : h("span", { text: label }));
       }
-      document.title = `${shortName(trip.from_station_name)} → ${shortName(trip.to_station_name)} · Takt`;
+      document.title = `${shortName(trip.from_station_name)} → ${shortName(trip.to_station_name)} · Railiva`;
       renderDetails(trip, p);
       renderMapCard(trip, p);
       renderRoute(trip, p);
@@ -889,9 +889,9 @@
       h("div", { class: "notice" },
         h("div", { class: "notice-icon", style: "background:rgba(91,240,176,.12);color:var(--accent)" }, icon(ICONS.phone, 18)),
         h("div", null,
-          h("div", { class: "notice-title", text: "Takt auf dem iPhone?" }),
-          h("div", { class: "notice-text", text: "Öffne die Reise in der App: Sie erscheint unter „Geteilte Reisen“, und du kannst sie als eigene Fahrt übernehmen. Dafür brauchst du ein Takt-Konto." }))),
-      h("a", { class: "btn primary block", style: "margin-top:12px", href: appUrl() }, "In der Takt-App öffnen"));
+          h("div", { class: "notice-title", text: "Railiva auf dem iPhone?" }),
+          h("div", { class: "notice-text", text: "Öffne die Reise in der App: Sie erscheint unter „Geteilte Reisen“, und du kannst sie als eigene Fahrt übernehmen. Dafür brauchst du ein Railiva-Konto." }))),
+      h("a", { class: "btn primary block", style: "margin-top:12px", href: appUrl() }, "In der Railiva-App öffnen"));
   }
 
   // ---------- Karte: Statuskarte ----------
@@ -927,7 +927,7 @@
         break;
       default:
         big = leg ? `${leg.train} fällt aus` : "Fahrt fällt aus";
-        line2 = "Die Verbindung ist unterbrochen. Takt zeigt der reisenden Person Alternativen.";
+        line2 = "Die Verbindung ist unterbrochen. Railiva zeigt der reisenden Person Alternativen.";
     }
     const pos = currentPosition(p);
     let posNote;
@@ -946,7 +946,7 @@
       posNote ? h("div", { class: "pos-note" }, posNote) : null,
       h("div", { class: "actions" },
         h("button", { class: "btn secondary to-details", type: "button", onclick: () => setView("details") }, "Verbindungsdetails"),
-        h("a", { class: "btn primary", href: appUrl() }, "In Takt öffnen")),
+        h("a", { class: "btn primary", href: appUrl() }, "In Railiva öffnen")),
     ].filter(Boolean));
   }
 

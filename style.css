@@ -1,4 +1,4 @@
-/* Takt – Web-Ansicht geteilter Reisen. Farben und Schriften wie in der App (ios/Takt/Design/Theme.swift). */
+/* Railiva – Web-Ansicht geteilter Reisen. Farben und Schriften wie in der App (ios/Railiva/Design/Theme.swift). */
 
 @font-face { font-family: "Inter"; font-weight: 400; font-display: swap; src: url("fonts/Inter-Regular.ttf") format("truetype"); }
 @font-face { font-family: "Inter"; font-weight: 500; font-display: swap; src: url("fonts/Inter-Medium.ttf") format("truetype"); }
@@ -225,8 +225,8 @@ a { color: var(--info); }
 .map-card .line2 { margin-top: 3px; font-size: 13px; color: var(--secondary); }
 .map-card .progress { margin-top: 10px; height: 5px; }
 .map-card .pos-note { display: flex; align-items: center; gap: 6px; margin-top: 10px; font-size: 12px; color: var(--muted); }
-.map-card .actions { display: flex; gap: 8px; margin-top: 10px; }
-.map-card .actions .btn { height: 40px; font-size: 13.5px; flex: 1; }
+.map-card .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.map-card .actions .btn { height: 40px; font-size: 13.5px; flex: 1 0 auto; white-space: nowrap; }
 @media (min-width: 900px) { .map-card { left: 20px; right: auto; width: 400px; bottom: 20px; } .map-card .to-details { display: none; } }
 
 .map-fab {
