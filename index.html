@@ -3,55 +3,183 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>Geteilte Reise · Railiva</title>
-  <meta name="description" content="Verfolge eine geteilte Bahnreise live: Karte, Züge, Anschlüsse und Verspätungsprognose.">
-  <meta name="robots" content="noindex, nofollow">
-  <meta name="referrer" content="no-referrer">
-  <meta name="theme-color" content="#0a0c10">
+  <title>Railiva: Klappt der Umstieg?</title>
+  <meta name="description" content="iPhone-App für Bahnfahrten in Deutschland: Chance auf den Anschluss, Losgehzeit, Weg zum richtigen Gleis und die nächste Verbindung, wenn ein Zug zu spät kommt.">
+  <meta name="theme-color" content="#0b0f18">
   <meta name="color-scheme" content="dark">
-  <meta property="og:title" content="Geteilte Reise · Railiva">
-  <meta property="og:description" content="Fahrt live verfolgen: Karte, Züge, Anschlüsse und Verspätungsprognose.">
   <meta property="og:type" content="website">
-  <!-- Daten nur von der Function share-web, Kartenkacheln von OpenStreetMap; alles andere liegt hier. -->
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://tile.openstreetmap.org; font-src 'self'; connect-src https://mgwxushgsidhmwtbmzxz.supabase.co; base-uri 'none'; form-action 'none'">
+  <meta property="og:locale" content="de_DE">
+  <meta property="og:url" content="https://railiva.de/">
+  <meta property="og:title" content="Railiva: Klappt der Umstieg?">
+  <meta property="og:description" content="iPhone-App für Bahnfahrten in Deutschland: Chance auf den Anschluss, Losgehzeit und Weg zum richtigen Gleis.">
+  <meta property="og:image" content="https://railiva.de/img/vorschau.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="canonical" href="https://railiva.de/">
+  <!-- Alles liegt hier, keine Anfragen an andere Server. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'">
+  <script src="js/weiterleitung.js"></script>
   <link rel="icon" href="icon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
+  <link rel="apple-touch-icon" href="img/app-icon.png">
+  <link rel="preload" href="fonts/D-DIN-Bold.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <div class="app">
-    <header class="topbar">
-      <div class="brand" aria-label="Railiva">
-        <span class="brand-mark" aria-hidden="true">
-          <svg viewBox="0 0 16 16" fill="none"><circle cx="3.4" cy="8" r="2.2" stroke="#062a1b" stroke-width="1.8"/><path d="M6.6 8h3" stroke="#062a1b" stroke-width="1.8"/><rect x="9.8" y="5.3" width="5.4" height="5.4" rx="1.4" fill="#062a1b"/></svg>
-        </span>
-        Railiva
-      </div>
-      <div class="topbar-sub" id="shared-by"></div>
-      <nav class="tabs" role="tablist" aria-label="Ansicht">
-        <button role="tab" id="tab-map" aria-selected="true" aria-controls="view-map">Karte</button>
-        <button role="tab" id="tab-details" aria-selected="false" aria-controls="view-details">Verbindung</button>
+  <a class="skip" href="#reise">Zum Inhalt</a>
+
+  <div class="hero">
+    <canvas id="szene" role="img" aria-label="Bahnsteig mit Bahnhofsuhr und Signal, ein ICE fährt aus"></canvas>
+    <header class="head wrap">
+      <a class="brand" href="./"><img src="icon.svg" alt="" width="30" height="30">Railiva</a>
+      <nav aria-label="Seite">
+        <a href="#reise">Die Reise</a>
+        <a href="#daten">Daten und Grenzen</a>
+        <a class="keep" href="datenschutz.html">Datenschutz</a>
       </nav>
     </header>
-
-    <main class="main" id="main" data-view="map">
-      <section class="view-map" id="view-map" role="tabpanel" aria-labelledby="tab-map">
-        <div id="map" aria-label="Karte der Reise"></div>
-        <div class="banner" id="banner" hidden></div>
-        <button class="map-fab" id="recenter" type="button" aria-label="Karte auf die Reise ausrichten" title="Ausrichten">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/><circle cx="12" cy="12" r="7"/></svg>
-        </button>
-        <div class="map-card" id="map-card" aria-live="polite"></div>
-      </section>
-      <section class="view-details" id="view-details" role="tabpanel" aria-labelledby="tab-details">
-        <div class="details-inner" id="details"></div>
-      </section>
-      <div class="state" id="state">
-        <div class="state-box"><div class="spinner" aria-hidden="true"></div><p style="margin-top:16px">Reise wird geladen …</p></div>
-      </div>
-    </main>
+    <div class="hero-text wrap">
+      <h1>Klappt der Umstieg?</h1>
+      <p>Railiva nennt dir für Bahnfahrten in Deutschland die Chance auf den Anschluss. Kommt ein Zug zu spät, siehst du, wie es weitergeht.</p>
+    </div>
   </div>
-  <script src="vendor/leaflet/leaflet.js"></script>
-  <script src="app.js"></script>
+
+  <main class="sheet" id="reise">
+    <div class="wrap">
+      <div class="trip-head">
+        <h2>Von Berlin nach Hamburg, mit&nbsp;einem Umstieg</h2>
+        <p>So sieht eine Fahrt in der App aus. Züge, Zeiten und Verspätungen sind ein Beispiel.</p>
+        <div class="band" role="img" aria-label="08:06 ab Berlin Ostkreuz mit RE 1, Umstieg in Berlin Hbf, Ankunft 10:20 in Hamburg Hbf mit ICE 606">
+          <div class="band-times"><span>08:06</span><span>10:20</span></div>
+          <svg aria-hidden="true">
+            <line x1="14" y1="17" x2="12%" y2="17" stroke="#ec0016" stroke-width="6"/>
+            <line x1="12%" y1="17" x2="20%" y2="17" stroke="#ffb86b" stroke-width="5" stroke-linecap="round" stroke-dasharray="0 11"/>
+            <line x1="20%" y1="17" x2="99%" y2="17" stroke="#f4f2ec" stroke-width="6"/>
+            <circle cx="13" cy="17" r="10" fill="#0b0f18" stroke="#f4f2ec" stroke-width="6"/>
+            <circle cx="16%" cy="17" r="9" fill="#0b0f18" stroke="#ffb86b" stroke-width="5"/>
+            <svg x="100%" y="4" overflow="visible"><rect x="-26" width="26" height="26" rx="6" fill="#f4f2ec"/></svg>
+          </svg>
+          <div class="band-places"><span>Berlin Ostkreuz</span><span>Hamburg Hbf</span></div>
+        </div>
+      </div>
+
+      <ol class="stops">
+        <li class="stop">
+          <time datetime="20:12">20:12<small>am Vorabend</small></time>
+          <span class="mark small" aria-hidden="true"></span>
+          <div class="what">
+            <span class="place">Zu Hause</span>
+            <h3>Die Chancen für morgen früh</h3>
+            <p>Jede Linie ist eine Verbindung, die Zahl darüber die Chance auf alle Anschlüsse. Grün klappt meistens, Rot eher nicht.</p>
+            <p>Die Prognose beruht auf gemessenen Verspätungen derselben Züge in den vergangenen Monaten.</p>
+          </div>
+          <div class="shots"><img class="cut" src="img/prognose.webp" width="840" height="1309" alt="Prognose für Berlin Ostkreuz nach Hamburg: Diagramm der Abfahrten am nächsten Morgen mit der Chance auf alle Anschlüsse"></div>
+        </li>
+
+        <li class="stop walk">
+          <time datetime="07:41">07:41</time>
+          <span class="mark small" aria-hidden="true"></span>
+          <div class="what">
+            <span class="place">Noch zu Hause</span>
+            <h3>In 13 Minuten los</h3>
+            <p>Railiva rechnet den Weg von deinem Standort zum Bahnhof, zu Fuß, mit Rad, Auto oder ÖPNV, und legt deinen Puffer drauf. Meldet die Bahn eine Verspätung, gehst du später los.</p>
+            <p>Dieselbe Zeit steht im Widget auf dem Home- und dem Sperrbildschirm.</p>
+          </div>
+          <div class="shots"><img class="phone" loading="lazy" src="img/losgehen.webp" width="780" height="1696" alt="Startseite der App: Los in 13 Minuten, RE 1 um 08:08 ab Berlin Ostkreuz, Gleis 2, Anschluss 92 Prozent"></div>
+        </li>
+
+        <li class="stop re">
+          <time datetime="08:06">08:06<small>Abfahrt</small></time>
+          <span class="mark" aria-hidden="true"></span>
+          <div class="what">
+            <span class="sign">Berlin Ostkreuz<span>Gleis 2</span></span>
+            <h3>Der RE&nbsp;1 hat 6 Minuten Verspätung</h3>
+            <p class="chance">46&nbsp;%<small>Chance auf den ICE 606 in Berlin Hbf</small></p>
+            <p>Unterwegs rechnet Railiva mit den Echtzeitmeldungen neu. Wird der Anschluss knapp, stehen die nächsten Züge ab dem Umstiegsbahnhof bereit, sortiert nach Ankunft.</p>
+          </div>
+          <div class="shots">
+            <img class="cut" loading="lazy" src="img/anschluss.webp" width="840" height="703" alt="Hinweis in der App: Anschluss in Berlin gefährdet, Chance 46 Prozent">
+            <img class="cut bare fade" loading="lazy" src="img/weiter.webp" width="840" height="890" alt="Weiter ab Berlin: ICE 612 mit Ankunft 10:21, ICE 614 mit Ankunft 10:35">
+          </div>
+        </li>
+
+        <li class="stop change">
+          <time datetime="08:27">08:27<small>Umstieg</small></time>
+          <span class="mark risky" aria-hidden="true"></span>
+          <div class="what">
+            <span class="sign">Berlin Hbf<span>Gleis 14</span></span>
+            <h3>Der ICE fährt heute von Gleis&nbsp;8 statt 6</h3>
+            <p>Der Weg führt zum neuen Gleis: 113 Meter, von ganz oben nach ganz unten, etwa 3 Minuten. Mit „Ohne Treppen“ nimmt er nur Aufzüge und Rampen.</p>
+            <p>Die 3D-Ansicht gibt es für 20 Bahnhöfe, darunter Hamburg, Köln, Frankfurt und München.</p>
+          </div>
+          <div class="shots"><img class="phone" loading="lazy" src="img/umstieg-3d.webp" width="780" height="1696" alt="3D-Ansicht von Berlin Hauptbahnhof mit dem Weg von Gleis 14 zu Gleis 8"></div>
+        </li>
+
+        <li class="stop ice">
+          <time datetime="09:18">09:18</time>
+          <span class="mark live" aria-hidden="true"></span>
+          <div class="what">
+            <span class="train ice">ICE 606</span>
+            <h3>In Hamburg wissen sie, wann du ankommst</h3>
+            <p>Wer deinen Link öffnet, sieht Karte, Zug und Ankunftszeit im Browser, ohne App und ohne Konto. Du kannst den Link jederzeit beenden.</p>
+            <p>Dein Standort ist nur dabei, wenn du ihn freigibst: von der Abfahrt bis zur Ankunft, auf etwa 100 Meter gerundet.</p>
+            <a class="button" href="reise/#demo">Geteilte Beispielreise öffnen</a>
+          </div>
+          <div class="shots"><img class="phone" loading="lazy" src="img/unterwegs.webp" width="780" height="1696" alt="Karte der Strecke Berlin–Hamburg mit der aktuellen Position, Ankunft in 1 Stunde 4 Minuten"></div>
+        </li>
+
+        <li class="stop">
+          <time datetime="10:22">10:22<small>Ankunft</small></time>
+          <span class="mark end" aria-hidden="true"></span>
+          <div class="what">
+            <span class="sign">Hamburg Hbf<span>Gleis 5</span></span>
+            <h3>Ab 60 Minuten Verspätung gibt es Geld zurück</h3>
+            <p>Railiva rechnet die Entschädigung aus: 25&nbsp;% des Fahrpreises, ab 120 Minuten 50&nbsp;%. Den Antrag stellst du auf bahn.de, die Angaben dafür stehen darunter zum Kopieren. Abgeschickt wird er nur von dir.</p>
+            <p>Jede Fahrt landet im Tagebuch, mit Verspätung, Kilometern und deiner Notiz.</p>
+          </div>
+          <div class="shots">
+            <figure>
+              <img class="cut bare" loading="lazy" src="img/entschaedigung.webp" width="840" height="521" alt="Entschädigung 10,63 Euro für eine Fahrt mit 78 Minuten Verspätung am Ziel">
+              <figcaption>Eine andere Fahrt: Ankunft 78 Minuten zu spät, Ticket für 42,50&nbsp;€.</figcaption>
+            </figure>
+            <img class="cut bare" loading="lazy" src="img/tagebuch.webp" width="840" height="549" alt="Tagebucheintrag als Fahrkarte: Berlin Ostkreuz nach Hamburg, plus 3 Minuten">
+          </div>
+        </li>
+      </ol>
+    </div>
+
+    <section class="facts" id="daten">
+      <div class="wrap">
+        <h2>Daten und Grenzen</h2>
+        <dl>
+          <div><dt>Fahrplan</dt><dd>Verbindungen in ganz Deutschland, zur Verfügung gestellt durch den Verkehrsverbund Rhein-Ruhr (VRR).</dd></div>
+          <div><dt>Echtzeit</dt><dd>Verspätungen, Gleiswechsel und Ausfälle kommen von der Deutschen Bahn. Meldet sie nichts, zeigt Railiva die Prognose und schreibt das dazu.</dd></div>
+          <div><dt>Tickets</dt><dd>Railiva verkauft keine und kennt keine Preise. Zum Buchen öffnet die App die Suche im DB Navigator, den Preis trägst du danach ein.</dd></div>
+          <div><dt>Wagenreihung</dt><dd>Fehlt. Wo dein Wagen hält, steht im DB Navigator und auf dem Bahnsteig.</dd></div>
+          <div><dt>Konto</dt><dd>Eine E-Mail-Adresse genügt, die Anmeldung läuft über einen Link statt über ein Passwort. Löschen kannst du das Konto in der App unter Profil.</dd></div>
+          <div><dt>Deine Daten</dt><dd>Keine Werbung, kein Tracking. Tickets mit Code bleiben auf dem iPhone. Mehr in der <a href="datenschutz.html">Datenschutzerklärung</a>.</dd></div>
+        </dl>
+      </div>
+    </section>
+
+    <div class="wrap">
+      <section class="ticket" aria-labelledby="stand">
+        <div>
+          <h2 id="stand">Noch in der Testphase</h2>
+          <p>Railiva startet als Test über TestFlight, die Test-App von Apple. Einen öffentlichen Einladungslink gibt es noch nicht; er steht dann hier.</p>
+        </div>
+        <dl class="stub">
+          <div><dt>Gerät</dt><dd>iPhone</dd></div>
+          <div><dt>System</dt><dd>ab iOS 17</dd></div>
+        </dl>
+      </section>
+    </div>
+  </main>
+
+  <footer class="foot">
+    <div class="wrap">
+      <p>Alle Angaben ohne Gewähr. Railiva gehört nicht zur Deutschen Bahn oder zum VRR. Bahnhofspläne und Streckenverlauf: © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap-Mitwirkende</a>, ODbL. Verspätungshistorie: <a href="https://huggingface.co/datasets/piebro/deutsche-bahn-data">piebro/deutsche-bahn-data</a>, CC BY 4.0, Daten der Deutschen Bahn. Karten in den Bildern: Apple.</p>
+      <nav aria-label="Rechtliches"><a href="impressum.html">Impressum</a><a href="datenschutz.html">Datenschutz</a></nav>
+    </div>
+  </footer>
+  <script src="js/szene.js" defer></script>
 </body>
 </html>
